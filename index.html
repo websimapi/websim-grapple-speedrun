@@ -1,0 +1,692 @@
+<html><head><base href="." />
+<title>Grapple Speedrun</title>
+<style>
+body { margin: 0; overflow: hidden; cursor: crosshair; }
+canvas { width: 100vw; height: 100vh; }
+#ui {
+    position: fixed;
+    top: 10px;
+    left: 10px;
+    color: white;
+    font-family: Arial, sans-serif;
+    font-size: 24px;
+    text-shadow: 2px 2px 2px black;
+}
+#timer {
+    position: fixed;
+    top: 10px;
+    right: 10px;
+    color: white;
+    font-family: 'Courier New', monospace;
+    font-size: 32px;
+    text-shadow: 2px 2px 2px black;
+}
+#crosshair {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    color: white;
+    font-size: 24px;
+    pointer-events: none;
+}
+#speed {
+    position: fixed;
+    bottom: 10px;
+    left: 10px;
+    color: white;
+    font-family: 'Courier New', monospace;
+    font-size: 24px;
+    text-shadow: 2px 2px 2px black;
+}
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/cannon@0.6.2/build/cannon.min.js"></script>
+</head>
+<body>
+<div id="ui">
+    Q: Shoot Grapple<br>
+    E: Release Grapple<br>
+    R: Boost Forward<br>
+    WASD: Move in Air<br>
+    Space: Jump<br>
+    Mouse/Arrow Keys: Look Around
+</div>
+<div id="timer">Time: 0.00</div>
+<div id="crosshair">+</div>
+<div id="speed">Speed: 0.00 m/s</div>
+<script>
+// Initialize Three.js
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87CEEB); // Sky blue background
+
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 1000);
+const renderer = new THREE.WebGLRenderer();
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+// WebSocket client code
+const ws = new WebSocket('wss://your-websocket-server.com');
+const players = new Map(); // Store other players
+const clientId = Math.random().toString(36).substring(7); // Generate unique client ID
+
+// Player mesh creator function
+const createPlayerMesh = () => {
+    const geometry = new THREE.SphereGeometry(0.5, 16, 16);
+    const material = new THREE.MeshBasicMaterial({ 
+        color: 0xff0000,
+        opacity: 0.6,
+        transparent: true,
+        depthTest: false
+    });
+    const mesh = new THREE.Mesh(geometry, material);
+    return mesh;
+};
+
+// Add this after world creation but before platform creation:
+let mapData;
+const initializeMap = async () => {
+    // Try to get existing map data
+    mapData = await room.store.get('mapData');
+    
+    if (!mapData) {
+        // Generate new map data
+        mapData = {
+            platforms: [],
+            walls: [],
+            pillars: []
+        };
+        
+        // Generate platforms
+        for (let i = 0; i < 50; i++) {
+            mapData.platforms.push({
+                x: (Math.random() - 0.5) * 160,
+                y: Math.random() * 30 + 5,
+                z: (Math.random() - 0.5) * 160,
+                width: Math.random() * 8 + 4,
+                height: 1,
+                depth: Math.random() * 8 + 4
+            });
+        }
+
+        // Generate pillars
+        for (let i = 0; i < 25; i++) {
+            mapData.pillars.push({
+                x: (Math.random() - 0.5) * 160,
+                y: 15,
+                z: (Math.random() - 0.5) * 160,
+                width: Math.random() * 3 + 2,
+                height: Math.random() * 20 + 20,
+                depth: Math.random() * 3 + 2
+            });
+        }
+
+        // Generate walls
+        for (let i = 0; i < 30; i++) {
+            mapData.walls.push({
+                x: (Math.random() - 0.5) * 160,
+                y: Math.random() * 15 + 10,
+                z: (Math.random() - 0.5) * 160,
+                width: Math.random() * 2 + 1,
+                height: Math.random() * 15 + 10,
+                depth: Math.random() * 20 + 10,
+                rotation: Math.random() * Math.PI
+            });
+        }
+
+        // Store the map data
+        await room.store.update({
+            id: 'mapData',
+            dependencies: { mapData },
+            updateFunction: () => mapData
+        });
+    }
+
+    // Create spawn platform
+    createPlatform(0, 25, 0, 10, 1, 10);
+    
+    // Create ground
+    createPlatform(0, -1, 0, 200, 1, 200);
+    
+    // Create platforms from mapData
+    mapData.platforms.forEach(p => {
+        createPlatform(p.x, p.y, p.z, p.width, p.height, p.depth);
+    });
+    
+    mapData.pillars.forEach(p => {
+        createPlatform(p.x, p.y, p.z, p.width, p.height, p.depth);
+    });
+    
+    mapData.walls.forEach(p => {
+        const platformBody = new CANNON.Body({
+            mass: 0,
+            position: new CANNON.Vec3(p.x, p.y, p.z),
+            shape: new CANNON.Box(new CANNON.Vec3(p.width/2, p.height/2, p.depth/2)),
+            material: platformMaterial
+        });
+        platformBody.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), p.rotation);
+        world.addBody(platformBody);
+        
+        const platformMesh = new THREE.Mesh(
+            new THREE.BoxGeometry(p.width, p.height, p.depth),
+            new THREE.MeshPhongMaterial({ color: 0x2ecc71, shininess: 30 })
+        );
+        
+        const edges = new THREE.EdgesGeometry(platformMesh.geometry);
+        const outline = new THREE.LineSegments(
+            edges,
+            new THREE.LineBasicMaterial({ color: 0x000000 })
+        );
+        
+        platformMesh.position.set(p.x, p.y, p.z);
+        platformMesh.rotation.y = p.rotation;
+        outline.position.set(p.x, p.y, p.z);
+        outline.rotation.y = p.rotation;
+        
+        scene.add(platformMesh);
+        scene.add(outline);
+        
+        platforms.push({
+            body: platformBody,
+            mesh: platformMesh,
+            outline: outline
+        });
+    });
+};
+
+// Call initializeMap after scene setup
+initializeMap();
+
+// Physics world
+const world = new CANNON.World();
+world.gravity.set(0, -9.82, 0);
+
+// Player
+const playerRadius = 0.5;
+const playerBody = new CANNON.Body({
+    mass: 5,
+    position: new CANNON.Vec3(0, 26, 0),
+    shape: new CANNON.Sphere(playerRadius),
+    material: new CANNON.Material(),
+    linearDamping: 0.5,
+    angularDamping: 0.99
+});
+world.addBody(playerBody);
+
+// Modify the initial platform contact material setup to start with low friction
+const platformMaterial = new CANNON.Material();
+const playerPlatformContact = new CANNON.ContactMaterial(
+    playerBody.material,
+    platformMaterial,
+    {
+        friction: 0.1,
+        restitution: 0.1,
+        contactEquationStiffness: 1e8,
+        contactEquationRelaxation: 3
+    }
+);
+world.addContactMaterial(playerPlatformContact);
+
+// Mouse look controls
+let pitch = 0;
+let yaw = 0;
+let isPointerLocked = false;
+let pointerLockTimeout = null;
+
+document.addEventListener('click', () => {
+    if (!isPointerLocked) {
+        try {
+            renderer.domElement.requestPointerLock({
+                unadjustedMovement: true
+            }).catch(error => {
+                console.warn('Pointer lock request failed:', error);
+            });
+        } catch (error) {
+            console.warn('Pointer lock request failed:', error);
+        }
+    }
+});
+
+// Handle all pointer lock change events
+document.addEventListener('pointerlockchange', () => {
+    clearTimeout(pointerLockTimeout);
+    isPointerLocked = document.pointerLockElement === renderer.domElement;
+});
+
+// Handle pointer lock errors
+document.addEventListener('pointerlockerror', (event) => {
+    console.warn('Pointer lock error:', event);
+    isPointerLocked = false;
+    clearTimeout(pointerLockTimeout);
+});
+
+// Handle when the page loses focus
+window.addEventListener('blur', () => {
+    if (isPointerLocked) {
+        document.exitPointerLock();
+    }
+});
+
+// Handle page visibility changes
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden && isPointerLocked) {
+        document.exitPointerLock();
+    }
+});
+
+document.addEventListener('mousemove', (event) => {
+    if (isPointerLocked) {
+        const sensitivity = 0.002;
+        yaw -= event.movementX * sensitivity;
+        pitch -= event.movementY * sensitivity;
+        pitch = Math.max(-Math.PI/2, Math.min(Math.PI/2, pitch));
+    }
+});
+
+// Grappling hook system
+let grapplePoint = null;
+let grappleConstraint = null;
+let grappleLine = null;
+const maxGrappleDistance = 60;
+const grappleForce = 0.28; 
+const grappleSpringStiffness = 75;
+const grappleDampingFactor = 10;
+
+// Jumping system
+let canJump = false;
+let hasAirJump = true;  
+const jumpForce = 25; 
+
+// Platforms
+const platforms = [];
+const createPlatform = (x, y, z, width, height, depth) => {
+    const platformBody = new CANNON.Body({
+        mass: 0,
+        position: new CANNON.Vec3(x, y, z),
+        shape: new CANNON.Box(new CANNON.Vec3(width/2, height/2, depth/2)),
+        material: platformMaterial,
+        fixedRotation: true
+    });
+    platformBody.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), 0);
+    world.addBody(platformBody);
+    
+    const platformMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(width, height, depth),
+        new THREE.MeshPhongMaterial({
+            color: 0x2ecc71,
+            shininess: 30,
+        })
+    );
+    
+    const edges = new THREE.EdgesGeometry(platformMesh.geometry);
+    const outline = new THREE.LineSegments(
+        edges,
+        new THREE.LineBasicMaterial({ color: 0x000000, linewidth: 60 })
+    );
+    
+    platformMesh.position.set(x, y, z);
+    outline.position.set(x, y, z);
+    
+    scene.add(platformMesh);
+    scene.add(outline);
+    
+    platforms.push({
+        body: platformBody, 
+        mesh: platformMesh,
+        outline: outline
+    });
+};
+
+// Clear existing platforms
+platforms.forEach(platform => {
+    scene.remove(platform.mesh);
+    scene.remove(platform.outline);
+    world.remove(platform.body);
+});
+platforms.length = 0;
+
+// Create huge ground platform
+createPlatform(0, -1, 0, 200, 1, 200);
+// Create spawn platform
+createPlatform(0, 25, 0, 10, 1, 10); 
+
+// Generate random platforms
+for (let i = 0; i < 50; i++) {
+    const x = (Math.random() - 0.5) * 160;
+    const y = Math.random() * 30 + 5; 
+    const z = (Math.random() - 0.5) * 160;
+    
+    const width = Math.random() * 8 + 4;
+    const height = 1;
+    const depth = Math.random() * 8 + 4;
+    
+    createPlatform(x, y, z, width, height, depth);
+}
+
+// Generate vertical pillars
+for (let i = 0; i < 25; i++) {
+    const x = (Math.random() - 0.5) * 160;
+    const y = 15; 
+    const z = (Math.random() - 0.5) * 160;
+    
+    const width = Math.random() * 3 + 2;
+    const height = Math.random() * 20 + 20;
+    const depth = Math.random() * 3 + 2;
+    
+    createPlatform(x, y, z, width, height, depth);
+}
+
+// Generate walls
+for (let i = 0; i < 30; i++) {
+    const x = (Math.random() - 0.5) * 160;
+    const y = Math.random() * 15 + 10; 
+    const z = (Math.random() - 0.5) * 160;
+    
+    const width = Math.random() * 2 + 1;
+    const height = Math.random() * 15 + 10;
+    const depth = Math.random() * 20 + 10;
+    
+    const rotation = Math.random() * Math.PI;
+    
+    const platformBody = new CANNON.Body({
+        mass: 0,
+        position: new CANNON.Vec3(x, y, z),
+        shape: new CANNON.Box(new CANNON.Vec3(width/2, height/2, depth/2)),
+        material: platformMaterial,
+        fixedRotation: true
+    });
+    platformBody.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), rotation);
+    world.addBody(platformBody);
+    
+    const platformMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(width, height, depth),
+        new THREE.MeshPhongMaterial({
+            color: 0x2ecc71,
+            shininess: 30,
+        })
+    );
+    
+    const edges = new THREE.EdgesGeometry(platformMesh.geometry);
+    const outline = new THREE.LineSegments(
+        edges,
+        new THREE.LineBasicMaterial({ color: 0x000000, linewidth: 60 })
+    );
+    
+    platformMesh.position.set(x, y, z);
+    platformMesh.rotation.y = rotation;
+    outline.position.set(x, y, z);
+    outline.rotation.y = rotation;
+    
+    scene.add(platformMesh);
+    scene.add(outline);
+    
+    platforms.push({
+        body: platformBody,
+        mesh: platformMesh,
+        outline: outline
+    });
+}
+
+// Lighting
+const light = new THREE.DirectionalLight(0xffffff, 1);
+light.position.set(5, 5, 5);
+scene.add(light);
+scene.add(new THREE.AmbientLight(0x404040));
+
+// Game state
+let gameStarted = false;
+let startTime = 0;
+let currentTime = 0;
+
+// Input handling
+const keys = {};
+window.addEventListener('keydown', (e) => keys[e.key.toLowerCase()] = true);
+window.addEventListener('keyup', (e) => keys[e.key.toLowerCase()] = false);
+
+// Grapple, Jump, and Boost controls
+window.addEventListener('keydown', (event) => {
+    if (event.code === 'KeyQ') {
+        const forward = new THREE.Vector3();
+        camera.getWorldDirection(forward);
+        
+        const raycaster = new THREE.Raycaster(
+            new THREE.Vector3(playerBody.position.x, playerBody.position.y, playerBody.position.z),
+            forward,
+            0,
+            maxGrappleDistance
+        );
+        
+        const intersects = raycaster.intersectObjects(platforms.map(p => p.mesh));
+        
+        if (intersects.length > 0) {
+            const hitPoint = intersects[0].point;
+            grapplePoint = new THREE.Vector3(hitPoint.x, hitPoint.y, hitPoint.z);
+            
+            const lineGeometry = new THREE.BufferGeometry();
+            const lineMaterial = new THREE.LineBasicMaterial({ 
+                color: 0xFFFFFF, 
+                linewidth: 2,
+                depthTest: false 
+            });
+            const points = [
+                new THREE.Vector3(playerBody.position.x, playerBody.position.y, playerBody.position.z),
+                grapplePoint
+            ];
+            lineGeometry.setFromPoints(points);
+            
+            if (grappleLine) scene.remove(grappleLine);
+            grappleLine = new THREE.Line(lineGeometry, lineMaterial);
+            scene.add(grappleLine);
+            
+            if (grappleConstraint) {
+                world.removeConstraint(grappleConstraint);
+            }
+            
+            const anchorBody = new CANNON.Body({ 
+                mass: 0, 
+                position: new CANNON.Vec3(hitPoint.x, hitPoint.y, hitPoint.z)
+            });
+            
+            grappleConstraint = new CANNON.Spring(playerBody, anchorBody, {
+                localAnchorA: new CANNON.Vec3(0, 0, 0),
+                localAnchorB: new CANNON.Vec3(0, 0, 0),
+                restLength: 0,
+                stiffness: grappleSpringStiffness,
+                damping: grappleDampingFactor,
+            });
+            
+            world.addEventListener('postStep', () => {
+                if (grappleConstraint) {
+                    grappleConstraint.applyForce();
+                }
+            });
+        }
+    }
+    
+    if (event.code === 'KeyE') {
+        if (grappleConstraint) {
+            world.removeEventListener('postStep', grappleConstraint.applyForce);
+            grappleConstraint = null;
+        }
+        grapplePoint = null;
+        if (grappleLine) {
+            scene.remove(grappleLine);
+            grappleLine = null;
+        }
+    }
+    
+    if (event.code === 'Space') {
+        const start = new THREE.Vector3(playerBody.position.x, playerBody.position.y, playerBody.position.z);
+        const direction = new THREE.Vector3(0, -1, 0);
+        const raycaster = new THREE.Raycaster(start, direction, 0, 1);
+        const intersects = raycaster.intersectObjects(platforms.map(p => p.mesh));
+        const isGrounded = intersects.length > 0;
+        canJump = isGrounded;
+        
+        if (isGrounded) {
+            hasAirJump = true;  
+            playerBody.applyImpulse(new CANNON.Vec3(0, jumpForce, 0), playerBody.position);
+            canJump = false;
+        } else if (hasAirJump) {
+            playerBody.applyImpulse(new CANNON.Vec3(0, jumpForce * 0.6, 0), playerBody.position);
+            hasAirJump = false;
+        }
+    }
+
+    if (event.code === 'KeyR') {
+        const forward = new THREE.Vector3(0, 0, -1);
+        forward.applyEuler(new THREE.Euler(pitch, yaw, 0));  
+        forward.normalize();
+        forward.multiplyScalar(20); 
+        
+        playerBody.velocity.set(forward.x, forward.y, forward.z); 
+    }
+});
+
+// Modified animation loop
+const animate = () => {
+    requestAnimationFrame(animate);
+    
+    const start = new THREE.Vector3(playerBody.position.x, playerBody.position.y, playerBody.position.z);
+    const direction = new THREE.Vector3(0, -1, 0);
+    const raycaster = new THREE.Raycaster(start, direction, 0, 1);
+    const intersects = raycaster.intersectObjects(platforms.map(p => p.mesh));
+    const isGrounded = intersects.length > 0;
+    canJump = isGrounded;
+
+    if (isGrounded) {
+        hasAirJump = true;  
+    }
+
+    if (!gameStarted && (keys['w'] || keys['a'] || keys['s'] || keys['d'] || keys['q'])) {
+        gameStarted = true;
+        startTime = Date.now();
+    }
+    
+    world.step(1/60);
+    
+    if (grappleLine && grapplePoint) {
+        const points = [
+            new THREE.Vector3(playerBody.position.x, playerBody.position.y, playerBody.position.z),
+            grapplePoint
+        ];
+        grappleLine.geometry.setFromPoints(points);
+    }
+    
+    if (grappleConstraint && grapplePoint) {
+        const toGrapple = new CANNON.Vec3();
+        toGrapple.copy(grapplePoint);
+        toGrapple.vsub(playerBody.position, toGrapple);
+        toGrapple.normalize();
+        toGrapple.scale(grappleForce, toGrapple);
+        playerBody.applyForce(toGrapple, playerBody.position);
+        
+        const velocity = playerBody.velocity;
+        const speed = Math.sqrt(velocity.x * velocity.x + velocity.y * velocity.y + velocity.z * velocity.z);
+        if (speed > 50) {  
+            const scale = 50 / speed;  
+            velocity.x *= scale;
+            velocity.y *= scale;
+            velocity.z *= scale;
+            playerBody.velocity.copy(velocity);
+        }
+    }
+    
+    const force = 45;
+    const moveDirection = new THREE.Vector3(0, 0, 0);
+    if (keys['w']) moveDirection.z -= 1;
+    if (keys['s']) moveDirection.z += 1;
+    if (keys['a']) moveDirection.x -= 1;
+    if (keys['d']) moveDirection.x += 1;
+    
+    moveDirection.applyEuler(new THREE.Euler(0, yaw, 0));
+    moveDirection.normalize().multiplyScalar(force);
+    
+    playerBody.applyForce(
+        new CANNON.Vec3(moveDirection.x, 0, moveDirection.z),
+        playerBody.position
+    );
+    
+    const isMoving = keys['w'] || keys['a'] || keys['s'] || keys['d'];
+    if (isMoving) {
+        playerPlatformContact.friction = 0.1;
+    } else {
+        playerPlatformContact.friction = 2.0;
+    }
+
+    const keyLookSensitivity = 0.03;
+    if (keys['arrowleft']) yaw += keyLookSensitivity;
+    if (keys['arrowright']) yaw -= keyLookSensitivity;
+    if (keys['arrowup']) pitch += keyLookSensitivity;  
+    if (keys['arrowdown']) pitch -= keyLookSensitivity;  
+    pitch = Math.max(-Math.PI/2, Math.min(Math.PI/2, pitch)); 
+    
+    camera.position.set(
+        playerBody.position.x,
+        playerBody.position.y + 0.8,
+        playerBody.position.z
+    );
+    camera.rotation.set(pitch, yaw, 0, 'YXZ');
+    
+    // Send player update
+    const sendPlayerUpdate = () => {
+        if(ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({
+                type: 'player_update',
+                id: clientId,
+                position: {
+                    x: playerBody.position.x,
+                    y: playerBody.position.y,
+                    z: playerBody.position.z
+                },
+                rotation: {
+                    x: camera.rotation.x,
+                    y: camera.rotation.y,
+                    z: camera.rotation.z
+                },
+                grapplePoint: grapplePoint ? {
+                    x: grapplePoint.x,
+                    y: grapplePoint.y,
+                    z: grapplePoint.z
+                } : null
+            }));
+        }
+    };
+    sendPlayerUpdate();
+    
+    if (gameStarted) {
+        currentTime = (Date.now() - startTime) / 1000;
+        document.getElementById('timer').textContent = `Time: ${currentTime.toFixed(2)}`;
+        
+        const velocity = playerBody.velocity;
+        const speed = Math.sqrt(velocity.x * velocity.x + velocity.y * velocity.y + velocity.z * velocity.z);
+        document.getElementById('speed').textContent = `Speed: ${speed.toFixed(2)} m/s`;
+    }
+    
+    if (playerBody.position.y < -10) {
+        playerBody.position.set(0, 26, 0); 
+        playerBody.velocity.set(0, 0, 0);
+        if (grappleConstraint) {
+            world.removeEventListener('postStep', grappleConstraint.applyForce);
+            grappleConstraint = null;
+            grapplePoint = null;
+            if (grappleLine) {
+                scene.remove(grappleLine);
+                grappleLine = null;
+            }
+        }
+    }
+
+    renderer.render(scene, camera);
+};
+
+animate();
+
+window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+});
+</script>
+<script defer src="https://static.cloudflareinsights.com/beacon.min.js/v8c78df7c7c0f484497ecbca7046644da1771523124516" integrity="sha512-8DS7rgIrAmghBFwoOTujcf6D9rXvH8xm8JQ1Ja01h9QX8EzXldiszufYa4IFfKdLUKTTrnSFXLDkUEOTrZQ8Qg==" data-cf-beacon='{"version":"2024.11.0","token":"4c6229722a6346bc8eb5cb0e5eae5d41","server_timing":{"name":{"cfCacheStatus":true,"cfEdge":true,"cfExtPri":true,"cfL4":true,"cfOrigin":true,"cfSpeedBrain":true},"location_startswith":null}}' crossorigin="anonymous"></script>
+</body></html>
