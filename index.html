@@ -65,25 +65,39 @@ const renderer = new THREE.WebGLRenderer();
 renderer.setSize(window.innerWidth, window.innerHeight);
 document.body.appendChild(renderer.domElement);
 
-// WebSocket client code
-const ws = new WebSocket('wss://your-websocket-server.com');
-const players = new Map(); // Store other players
-const clientId = Math.random().toString(36).substring(7); // Generate unique client ID
+// Initialize WebsimSocket
+const room = new WebsimSocket();
+const players = new Map(); // Store other players' meshes
 
-// Player mesh creator function
-const createPlayerMesh = () => {
-    const geometry = new THREE.SphereGeometry(0.5, 16, 16);
-    const material = new THREE.MeshBasicMaterial({ 
-        color: 0xff0000,
-        opacity: 0.6,
-        transparent: true,
-        depthTest: false
-    });
-    const mesh = new THREE.Mesh(geometry, material);
-    return mesh;
+// Handle other players' updates
+room.onmessage = (event) => {
+    const data = event.data;
+    
+    if (data.type === 'connected' || data.type === 'disconnected') {
+        // Remove disconnected player meshes
+        if (data.type === 'disconnected' && players.has(data.clientId)) {
+            const playerMesh = players.get(data.clientId);
+            scene.remove(playerMesh);
+            players.delete(data.clientId);
+        }
+        return;
+    }
+
+    // Handle player position updates
+    if (data.type === 'player_update' && data.clientId !== room.party.client.id) {
+        let playerMesh = players.get(data.clientId);
+        
+        if (!playerMesh) {
+            playerMesh = createPlayerMesh();
+            players.set(data.clientId, playerMesh);
+            scene.add(playerMesh);
+        }
+        
+        playerMesh.position.set(data.position.x, data.position.y, data.position.z);
+    }
 };
 
-// Add this after world creation but before platform creation:
+// Call initializeMap after scene setup
 let mapData;
 const initializeMap = async () => {
     // Try to get existing map data
@@ -194,10 +208,7 @@ const initializeMap = async () => {
     });
 };
 
-// Call initializeMap after scene setup
-initializeMap();
-
-// Physics world
+// WebSocket client code
 const world = new CANNON.World();
 world.gravity.set(0, -9.82, 0);
 
@@ -630,27 +641,24 @@ const animate = () => {
     
     // Send player update
     const sendPlayerUpdate = () => {
-        if(ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({
-                type: 'player_update',
-                id: clientId,
-                position: {
-                    x: playerBody.position.x,
-                    y: playerBody.position.y,
-                    z: playerBody.position.z
-                },
-                rotation: {
-                    x: camera.rotation.x,
-                    y: camera.rotation.y,
-                    z: camera.rotation.z
-                },
-                grapplePoint: grapplePoint ? {
-                    x: grapplePoint.x,
-                    y: grapplePoint.y,
-                    z: grapplePoint.z
-                } : null
-            }));
-        }
+        room.send({
+            type: 'player_update',
+            position: {
+                x: playerBody.position.x,
+                y: playerBody.position.y,
+                z: playerBody.position.z
+            },
+            rotation: {
+                x: camera.rotation.x,
+                y: camera.rotation.y,
+                z: camera.rotation.z
+            },
+            grapplePoint: grapplePoint ? {
+                x: grapplePoint.x,
+                y: grapplePoint.y,
+                z: grapplePoint.z
+            } : null
+        });
     };
     sendPlayerUpdate();
     
