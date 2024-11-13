@@ -58,7 +58,7 @@ canvas { width: 100vw; height: 100vh; }
 <script>
 // Initialize Three.js
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x87CEEB); // Sky blue background
+scene.background = new THREE.Color(0x87CEEB);
 
 const camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 1000);
 const renderer = new THREE.WebGLRenderer();
@@ -80,14 +80,12 @@ const createPlayerMesh = () => {
 
 // Initialize WebsimSocket
 const room = new WebsimSocket();
-const players = new Map(); // Store other players' meshes
+const players = new Map();
 
-// Handle other players' updates
 room.onmessage = (event) => {
     const data = event.data;
     
     if (data.type === 'connected' || data.type === 'disconnected') {
-        // Remove disconnected player meshes
         if (data.type === 'disconnected' && players.has(data.clientId)) {
             const playerMesh = players.get(data.clientId);
             scene.remove(playerMesh);
@@ -96,7 +94,6 @@ room.onmessage = (event) => {
         return;
     }
 
-    // Handle player position updates
     if (data.type === 'player_update' && data.clientId !== room.party.client.id) {
         let playerMesh = players.get(data.clientId);
         
@@ -110,21 +107,19 @@ room.onmessage = (event) => {
     }
 };
 
-// Call initializeMap after scene setup
 let mapData;
+const platforms = [];
 const initializeMap = async () => {
-    // Try to get existing map data
     mapData = await room.store.get('mapData');
     
     if (!mapData) {
-        // Generate new map data
+        console.log("First user connecting - generating new map");
         mapData = {
             platforms: [],
             walls: [],
             pillars: []
         };
         
-        // Generate platforms
         for (let i = 0; i < 50; i++) {
             mapData.platforms.push({
                 x: (Math.random() - 0.5) * 160,
@@ -136,7 +131,6 @@ const initializeMap = async () => {
             });
         }
 
-        // Generate pillars
         for (let i = 0; i < 25; i++) {
             mapData.pillars.push({
                 x: (Math.random() - 0.5) * 160,
@@ -148,7 +142,6 @@ const initializeMap = async () => {
             });
         }
 
-        // Generate walls
         for (let i = 0; i < 30; i++) {
             mapData.walls.push({
                 x: (Math.random() - 0.5) * 160,
@@ -161,21 +154,25 @@ const initializeMap = async () => {
             });
         }
 
-        // Store the map data
         await room.store.update({
             id: 'mapData',
             dependencies: { mapData },
             updateFunction: () => mapData
         });
+    } else {
+        console.log("Using existing map data from store");
     }
 
-    // Create spawn platform
+    platforms.forEach(platform => {
+        scene.remove(platform.mesh);
+        scene.remove(platform.outline);
+        world.remove(platform.body);
+    });
+    platforms.length = 0;
+
     createPlatform(0, 25, 0, 10, 1, 10);
-    
-    // Create ground
     createPlatform(0, -1, 0, 200, 1, 200);
     
-    // Create platforms from mapData
     mapData.platforms.forEach(p => {
         createPlatform(p.x, p.y, p.z, p.width, p.height, p.depth);
     });
@@ -225,7 +222,6 @@ const initializeMap = async () => {
 const world = new CANNON.World();
 world.gravity.set(0, -9.82, 0);
 
-// Player
 const playerRadius = 0.5;
 const playerBody = new CANNON.Body({
     mass: 5,
@@ -237,7 +233,6 @@ const playerBody = new CANNON.Body({
 });
 world.addBody(playerBody);
 
-// Modify the initial platform contact material setup to start with low friction
 const platformMaterial = new CANNON.Material();
 const playerPlatformContact = new CANNON.ContactMaterial(
     playerBody.material,
@@ -251,7 +246,6 @@ const playerPlatformContact = new CANNON.ContactMaterial(
 );
 world.addContactMaterial(playerPlatformContact);
 
-// Mouse look controls
 let pitch = 0;
 let yaw = 0;
 let isPointerLocked = false;
@@ -271,27 +265,23 @@ document.addEventListener('click', () => {
     }
 });
 
-// Handle all pointer lock change events
 document.addEventListener('pointerlockchange', () => {
     clearTimeout(pointerLockTimeout);
     isPointerLocked = document.pointerLockElement === renderer.domElement;
 });
 
-// Handle pointer lock errors
 document.addEventListener('pointerlockerror', (event) => {
     console.warn('Pointer lock error:', event);
     isPointerLocked = false;
     clearTimeout(pointerLockTimeout);
 });
 
-// Handle when the page loses focus
 window.addEventListener('blur', () => {
     if (isPointerLocked) {
         document.exitPointerLock();
     }
 });
 
-// Handle page visibility changes
 document.addEventListener('visibilitychange', () => {
     if (document.hidden && isPointerLocked) {
         document.exitPointerLock();
@@ -321,8 +311,6 @@ let canJump = false;
 let hasAirJump = true;  
 const jumpForce = 25; 
 
-// Platforms
-const platforms = [];
 const createPlatform = (x, y, z, width, height, depth) => {
     const platformBody = new CANNON.Body({
         mass: 0,
@@ -361,95 +349,8 @@ const createPlatform = (x, y, z, width, height, depth) => {
     });
 };
 
-// Clear existing platforms
-platforms.forEach(platform => {
-    scene.remove(platform.mesh);
-    scene.remove(platform.outline);
-    world.remove(platform.body);
-});
-platforms.length = 0;
-
-// Create huge ground platform
-createPlatform(0, -1, 0, 200, 1, 200);
-// Create spawn platform
-createPlatform(0, 25, 0, 10, 1, 10); 
-
-// Generate random platforms
-for (let i = 0; i < 50; i++) {
-    const x = (Math.random() - 0.5) * 160;
-    const y = Math.random() * 30 + 5; 
-    const z = (Math.random() - 0.5) * 160;
-    
-    const width = Math.random() * 8 + 4;
-    const height = 1;
-    const depth = Math.random() * 8 + 4;
-    
-    createPlatform(x, y, z, width, height, depth);
-}
-
-// Generate vertical pillars
-for (let i = 0; i < 25; i++) {
-    const x = (Math.random() - 0.5) * 160;
-    const y = 15; 
-    const z = (Math.random() - 0.5) * 160;
-    
-    const width = Math.random() * 3 + 2;
-    const height = Math.random() * 20 + 20;
-    const depth = Math.random() * 3 + 2;
-    
-    createPlatform(x, y, z, width, height, depth);
-}
-
-// Generate walls
-for (let i = 0; i < 30; i++) {
-    const x = (Math.random() - 0.5) * 160;
-    const y = Math.random() * 15 + 10; 
-    const z = (Math.random() - 0.5) * 160;
-    
-    const width = Math.random() * 2 + 1;
-    const height = Math.random() * 15 + 10;
-    const depth = Math.random() * 20 + 10;
-    
-    const rotation = Math.random() * Math.PI;
-    
-    const platformBody = new CANNON.Body({
-        mass: 0,
-        position: new CANNON.Vec3(x, y, z),
-        shape: new CANNON.Box(new CANNON.Vec3(width/2, height/2, depth/2)),
-        material: platformMaterial,
-        fixedRotation: true
-    });
-    platformBody.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), rotation);
-    world.addBody(platformBody);
-    
-    const platformMesh = new THREE.Mesh(
-        new THREE.BoxGeometry(width, height, depth),
-        new THREE.MeshPhongMaterial({
-            color: 0x2ecc71,
-            shininess: 30,
-        })
-    );
-    
-    const edges = new THREE.EdgesGeometry(platformMesh.geometry);
-    const outline = new THREE.LineSegments(
-        edges,
-        new THREE.LineBasicMaterial({ color: 0x000000, linewidth: 60 })
-    );
-    
-    platformMesh.position.set(x, y, z);
-    platformMesh.rotation.y = rotation;
-    outline.position.set(x, y, z);
-    outline.rotation.y = rotation;
-    
-    scene.add(platformMesh);
-    scene.add(outline);
-    
-    platforms.push({
-        body: platformBody,
-        mesh: platformMesh,
-        outline: outline
-    });
-}
+// Call initializeMap after scene setup
+initializeMap().catch(console.error);
 
 // Lighting
 const light = new THREE.DirectionalLight(0xffffff, 1);
@@ -652,7 +553,6 @@ const animate = () => {
     );
     camera.rotation.set(pitch, yaw, 0, 'YXZ');
     
-    // Send player update
     const sendPlayerUpdate = () => {
         room.send({
             type: 'player_update',
